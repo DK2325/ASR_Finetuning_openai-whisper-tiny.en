@@ -1,0 +1,26 @@
+# Python Environments
+.venv/
+venv/
+env/
+.env
+__pycache__/
+*.pyc
+
+# Datasets and Data Manifests
+audio_wav/
+transcripts/
+*.json
+!requirements.txt
+
+# Model Checkpoints and Training Logs
+whisper-tiny-finetuned/
+whisper-tiny-indian-accent/
+lightning_logs/
+runs/
+*.nemo
+*.ckpt
+*.safetensors
+
+# OS Files
+.DS_Store
+Thumbs.db
