@@ -1,4 +1,4 @@
-# Python Environments
+# Python
 .venv/
 venv/
 env/
@@ -6,21 +6,30 @@ env/
 __pycache__/
 *.pyc
 
-# Datasets and Data Manifests
+# Training outputs (models go to the Hugging Face Hub, not git)
+runs/
+logs/
+results/predictions/
+results/model_card_preview.md
+*.safetensors
+*.bin
+*.pt
+*.pth
+*.ckpt
+
+# Data from the first version of the project (no longer used)
 audio_wav/
 transcripts/
-*.json
-!requirements.txt
-
-# Model Checkpoints and Training Logs
+train_manifest*.json
+val_manifest*.json
 whisper-tiny-finetuned/
 whisper-tiny-indian-accent/
-lightning_logs/
-runs/
-*.nemo
-*.ckpt
-*.safetensors
 
-# OS Files
+# Local backup of the pre-rewrite files
+.backup-original/
+
+# OS / editor
 .DS_Store
 Thumbs.db
+.vscode/
+.idea/

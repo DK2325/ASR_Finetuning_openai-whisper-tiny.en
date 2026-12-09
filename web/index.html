@@ -1,0 +1,107 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>VoiceScribe: Indian-English speech to text</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="style.css">
+</head>
+<body>
+    <nav class="navbar">
+        <a href="/" class="logo">
+            <svg width="22" height="22" viewBox="0 0 24 24" aria-hidden="true">
+                <rect x="3" y="9" width="3" height="6" rx="1.5" fill="currentColor" opacity=".55"/>
+                <rect x="8" y="5" width="3" height="14" rx="1.5" fill="currentColor"/>
+                <rect x="13" y="7" width="3" height="10" rx="1.5" fill="currentColor" opacity=".8"/>
+                <rect x="18" y="10" width="3" height="4" rx="1.5" fill="currentColor" opacity=".55"/>
+            </svg>
+            <span><strong>Voice</strong>Scribe</span>
+        </a>
+        <a class="nav-link" href="https://github.com/DK2325/ASR_Finetuning_openai-whisper-tiny.en" target="_blank" rel="noopener">GitHub</a>
+    </nav>
+
+    <header class="hero">
+        <div class="asr">
+            <h1 class="asr-title">Speak. We’ll transcribe.</h1>
+            <p class="hint" id="hint">Tap the mic (or press Space) and start speaking</p>
+
+            <button class="mic" id="mic" aria-label="Start listening">
+                <span class="ring ring-1"></span>
+                <span class="ring ring-2"></span>
+                <span class="ring ring-3"></span>
+                <span class="mic-core">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                        <rect x="9" y="2" width="6" height="12" rx="3"/>
+                        <path d="M5 10a7 7 0 0 0 14 0"/>
+                        <path d="M12 17v4"/><path d="M8 21h8"/>
+                    </svg>
+                </span>
+            </button>
+
+            <div class="upload-row">
+                <input type="file" id="fileInput" accept="audio/*,.mp3,.wav,.flac,.ogg" hidden>
+                <button class="upload-btn" id="uploadBtn" type="button">
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="M17 8l-5-5-5 5"/><path d="M12 3v12"/></svg>
+                    Upload audio file
+                </button>
+                <span class="upload-name" id="uploadName"></span>
+                <button class="upload-clear" id="uploadClear" type="button" title="Remove file" hidden aria-label="Remove uploaded file">✕</button>
+            </div>
+
+            <div class="status" id="status">
+                <div class="wave" aria-hidden="true">
+                    <span></span><span></span><span></span><span></span><span></span>
+                    <span></span><span></span><span></span><span></span><span></span>
+                </div>
+                <span class="status-text" id="statusText"></span>
+            </div>
+
+            <div class="box-glow">
+                <section class="transcript-wrap">
+                    <div class="transcript" id="transcript">
+                        <span class="placeholder" id="placeholder">Your transcription will appear here…</span>
+                        <span class="final" id="final"></span><span class="caret"></span>
+                    </div>
+                    <div class="toolbar">
+                        <span class="wordcount" id="wordcount">0 words</span>
+                        <div class="actions">
+                            <button class="tbtn" id="copyBtn" title="Copy">⧉ Copy</button>
+                            <button class="tbtn" id="clearBtn" title="Clear">⌫ Clear</button>
+                        </div>
+                    </div>
+                </section>
+            </div>
+
+            <p class="unsupported" id="unsupported" hidden>
+                ⚠️ Microphone access isn’t available in this browser. You can still upload an audio file.
+            </p>
+        </div>
+    </header>
+
+    <section class="showcase">
+        <div class="showcase-panel">
+            <span class="eyebrow">Under the hood</span>
+            <h2>Whisper-tiny, fine-tuned for Indian English</h2>
+            <p class="lead">
+                OpenAI’s 39M-parameter <code>whisper-tiny.en</code>, fine-tuned in two stages:
+                general English on LibriSpeech (with punctuation and casing restored), then
+                adaptation to Indian-English lecture speech from NPTEL.
+            </p>
+            <p class="model-name" id="modelName"></p>
+            <div class="results" id="results">
+                <p class="results-empty">Evaluation results appear here once <code>run_eval.py</code> has been run.</p>
+            </div>
+        </div>
+    </section>
+
+    <footer class="footer">
+        Built on <a href="https://huggingface.co/openai/whisper-tiny.en" target="_blank" rel="noopener">openai/whisper-tiny.en</a>
+        · <a href="https://github.com/DK2325/ASR_Finetuning_openai-whisper-tiny.en" target="_blank" rel="noopener">Source code</a>
+    </footer>
+
+    <script src="app.js"></script>
+</body>
+</html>
