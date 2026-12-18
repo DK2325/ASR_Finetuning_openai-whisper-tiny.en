@@ -13,27 +13,38 @@ LibriSpeech-PC  OpenSLR SLR145: the same utterances with punctuation and
                 the model keeps producing readable text instead of the
                 upper-case, unpunctuated LibriSpeech transcripts.
 NPTEL           swastik17/nptel_109106147: Indian-English lectures from one NPTEL
-                course. Split by lecture video, never by clip, so no lecture
-                appears in more than one split.
-Svarah          ai4bharat/Svarah: Indian-accented English from 117 speakers,
-                test-only. Gated: accept its terms on the Hub once, then log in.
+                course. Its transcripts were produced by Whisper large-v2 (see
+                the dataset card), so they are pseudo-labels, not human
+                transcripts: training on them distils large-v2 into tiny, and
+                WER against them measures agreement with large-v2. Split by
+                lecture video, never by clip, so no lecture is in two splits.
+Svarah          ai4bharat/Svarah: Indian-accented English from 117 speakers with
+                human transcripts, test-only. The real accent benchmark here.
+                Gated: accept its terms on the Hub once, then log in.
 """
 
 from __future__ import annotations
 
 import json
-import os
 import random
+import re
 import tarfile
 import urllib.request
 from pathlib import Path
 
 from datasets import Audio, Dataset, load_dataset
+from datasets import config as datasets_config
 
 SAMPLING_RATE = 16_000
 MAX_AUDIO_SECONDS = 30.0  # Whisper's fixed input window
 
-LIBRISPEECH_PARQUET = "hf://datasets/openslr/librispeech_asr/all/{split}/*.parquet"
+# Dataset revisions are pinned: the NPTEL split is recomputed by train.py and run_eval.py,
+# so the data must not change between training and evaluation.
+LIBRISPEECH_REVISION = "71cacbfb7e2354c4226d01e70d77d5fca3d04ba1"
+NPTEL_REVISION = "9c9bba985b154ea7ab6b11585f0f9eee3a5a7af2"
+SVARAH_REVISION = "ebbf7777fe771490696a3f7b007097606fa8c924"
+
+LIBRISPEECH_PARQUET = "hf://datasets/openslr/librispeech_asr@" + LIBRISPEECH_REVISION + "/all/{split}/*.parquet"
 LIBRISPEECH_SPLITS = {
     # HF split name      -> LibriSpeech-PC manifest name
     "train.clean.100": "train-clean-100",
@@ -55,11 +66,40 @@ SVARAH_REPO = "ai4bharat/Svarah"
 
 
 def cache_dir() -> Path:
-    """Folder for small downloaded files (LibriSpeech-PC manifests)."""
-    root = os.environ.get("HF_HOME") or Path.home() / ".cache" / "huggingface"
-    path = Path(root) / "asr-finetuning"
+    """Folder for small downloaded files (LibriSpeech-PC manifests), next to the datasets cache."""
+    path = Path(datasets_config.HF_DATASETS_CACHE) / "asr-finetuning"
     path.mkdir(parents=True, exist_ok=True)
     return path
+
+
+# LibriSpeech-PC spells out titles ("misses North", "mister Smith", "doctor Grey"), which
+# would teach the model unnatural output and, for "misses", a different word than the
+# official transcripts (MISSUS) that the test sets use. Restore the usual abbreviations;
+# Whisper's normaliser expands them back (Mrs. -> missus, Mr. -> mister, Dr. -> doctor).
+_NAME_AHEAD = r"(?=[A-Z][a-z]|O')"  # a capitalised name follows (not "I", "I'm")
+_TITLE_SUBS = [
+    (re.compile(r"\b[Mm]ister " + _NAME_AHEAD), "Mr. "),
+    (re.compile(r"\bMr " + _NAME_AHEAD), "Mr. "),
+    (re.compile(r"\b[Mm]issus " + _NAME_AHEAD), "Mrs. "),
+    (re.compile(r"\bMrs " + _NAME_AHEAD), "Mrs. "),
+    (re.compile(r"\b[Dd]octor " + _NAME_AHEAD), "Dr. "),
+    (re.compile(r"\bDr " + _NAME_AHEAD), "Dr. "),
+]
+_MISSES_TITLE = re.compile(r"\b[Mm]isses " + _NAME_AHEAD)
+
+
+def restore_titles(pc_text: str, official_text: str) -> str:
+    """Abbreviate spelled-out titles in a LibriSpeech-PC transcript.
+
+    "misses" is also a verb ("she misses John"), so it is only treated as the title
+    as many times as the official transcript contains MISSUS.
+    """
+    for pattern, replacement in _TITLE_SUBS:
+        pc_text = pattern.sub(replacement, pc_text)
+    n_title = len(re.findall(r"\bMISSUS\b", official_text))
+    if n_title:
+        pc_text = _MISSES_TITLE.sub("Mrs. ", pc_text, count=n_title)
+    return pc_text
 
 
 # --------------------------------------------------------------------------- #
@@ -102,10 +142,14 @@ def _librispeech_pc_texts(split: str) -> dict[str, str]:
 def load_librispeech(split: str, punctuated: bool = True) -> Dataset:
     """Load one LibriSpeech split.
 
-    punctuated=True  -> LibriSpeech-PC text; utterances it dropped (~9%) are skipped.
-    punctuated=False -> the official transcripts (upper case, no punctuation). Use
-                        this for test sets so results are comparable with published
-                        numbers; WER is computed on normalised text either way.
+    punctuated=True  -> LibriSpeech-PC text (titles restored, see restore_titles). Kept
+                        only where it has exactly the same words as the official
+                        transcript once both are normalised; this skips the ~9% of
+                        utterances LibriSpeech-PC dropped and the few it re-worded.
+    punctuated=False -> the official transcripts (upper case, no punctuation), used
+                        for the test sets. WER is computed on normalised text either
+                        way. Evaluation skips the few clips over 30 s, so scores are
+                        close to, not identical with, published full-set numbers.
     """
     if split not in LIBRISPEECH_SPLITS:
         raise ValueError(f"Unknown LibriSpeech split {split!r}; choose from {list(LIBRISPEECH_SPLITS)}")
@@ -114,9 +158,22 @@ def load_librispeech(split: str, punctuated: bool = True) -> Dataset:
     ds = ds.cast_column("audio", Audio(sampling_rate=SAMPLING_RATE))
 
     if punctuated:
+        from transformers import WhisperTokenizer
+
+        normalize = WhisperTokenizer.from_pretrained("openai/whisper-tiny.en").normalize
         pc = _librispeech_pc_texts(split)
+        texts = []
+        for utt_id, official in zip(ds["id"], ds["text"]):
+            text = pc.get(utt_id)
+            if text is not None:
+                text = restore_titles(text, official)
+                if normalize(text) != normalize(official):
+                    text = None
+            texts.append(text)
+        kept = sum(t is not None for t in texts)
+        print(f"LibriSpeech {split}: {kept}/{len(texts)} utterances with verified punctuated text")
         # add_column before filter: filtering only builds an index, nothing is rewritten
-        ds = ds.add_column("text_pc", [pc.get(i) for i in ds["id"]])
+        ds = ds.add_column("text_pc", texts)
         ds = ds.filter(lambda t: t is not None, input_columns=["text_pc"])
         ds = ds.remove_columns("text").rename_column("text_pc", "text")
 
@@ -156,7 +213,7 @@ def nptel_video_split(source_ids: list[str], test_frac: float = 0.10, val_frac: 
 
 def load_nptel(split: str) -> Dataset:
     """split: 'train', 'validation' or 'test' (lecture-level, deterministic)."""
-    ds = load_dataset(NPTEL_REPO, split="train")
+    ds = load_dataset(NPTEL_REPO, split="train", revision=NPTEL_REVISION)
     ds = ds.select_columns(["audio", "text", "source_id"])
     ds = ds.filter(lambda t: bool(t and t.strip()), input_columns=["text"])  # a few clips are empty
 
@@ -170,7 +227,7 @@ def load_nptel(split: str) -> Dataset:
 # Svarah (Indian-accented English, unseen speakers)
 # --------------------------------------------------------------------------- #
 def load_svarah() -> Dataset:
-    ds = load_dataset(SVARAH_REPO, split="test")
+    ds = load_dataset(SVARAH_REPO, split="test", revision=SVARAH_REVISION)
     audio_col = next(name for name, feat in ds.features.items() if isinstance(feat, Audio))
     text_col = next(c for c in ("text", "transcript", "transcription", "sentence") if c in ds.column_names)
     ds = ds.select_columns([audio_col, text_col])
@@ -188,13 +245,13 @@ def load_svarah() -> Dataset:
 EVAL_SETS = {
     "librispeech_test_clean": lambda: load_librispeech("test.clean", punctuated=False),
     "librispeech_test_other": lambda: load_librispeech("test.other", punctuated=False),
-    "nptel_test": lambda: load_nptel("test"),
     "svarah": load_svarah,
+    "nptel_test": lambda: load_nptel("test"),
 }
 
 EVAL_SET_DESCRIPTIONS = {
     "librispeech_test_clean": "LibriSpeech test-clean (read audiobooks, official test split)",
     "librispeech_test_other": "LibriSpeech test-other (harder read audiobooks, official test split)",
-    "nptel_test": "NPTEL held-out lectures (Indian English; same course as training, unseen videos)",
-    "svarah": "Svarah (Indian-accented English, 117 speakers never seen in training)",
+    "svarah": "Svarah (Indian-accented English, 117 speakers never seen in training, human transcripts)",
+    "nptel_test": "NPTEL held-out lectures: agreement with Whisper-large-v2 pseudo-labels, not human transcripts",
 }

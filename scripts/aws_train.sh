@@ -1,43 +1,87 @@
 #!/usr/bin/env bash
-# Full pipeline on an AWS GPU instance (Deep Learning AMI with PyTorch).
+# End-to-end run on an AWS GPU instance (Deep Learning AMI with PyTorch).
 #
-#   bash scripts/aws_train.sh              # stage 1 + stage 2 + evaluation
-#   SHUTDOWN=1 bash scripts/aws_train.sh   # same, then stop the instance (also on failure)
+#   bash scripts/aws_train.sh setup        # once: Python environment + packages
+#   source ~/asr-venv/bin/activate && hf auth login
+#   SHUTDOWN=1 HF_REPO=<user>/<model-name> bash scripts/aws_train.sh
 #
-# Safe to re-run: finished stages are skipped and an interrupted stage resumes
-# from its last checkpoint.
+# SHUTDOWN=1  stop the instance when the script ends, also if it fails.
+# HF_REPO     if set, upload the final model to this Hub repo as *private* at the end
+#             (make it public yourself after checking the results).
+#
+# Safe to re-run: finished stages are skipped and an interrupted stage resumes from
+# its last checkpoint.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-mkdir -p logs
+VENV="$HOME/asr-venv"
 
-if [ "${SHUTDOWN:-0}" = "1" ]; then
-    # stop the instance when the script exits for any reason, so a crash does not keep billing
-    trap 'echo "Stopping instance in 1 minute (sudo shutdown -c to cancel)"; sudo shutdown -h +1' EXIT
-fi
+# A Python that already has a CUDA build of PyTorch (the Deep Learning AMI ships one).
+find_torch_python() {
+    for py in /opt/pytorch/bin/python /opt/conda/envs/pytorch/bin/python python3; do
+        if command -v "$py" >/dev/null 2>&1 && "$py" -c "import torch; assert torch.cuda.is_available()" 2>/dev/null; then
+            echo "$py"
+            return 0
+        fi
+    done
+    return 1
+}
 
-# --- Python environment -------------------------------------------------------
-if [ -f /opt/pytorch/bin/activate ]; then
+setup_env() {
+    if [ ! -x "$VENV/bin/python" ]; then
+        if torch_python="$(find_torch_python)"; then
+            "$torch_python" -m venv "$VENV"
+            # A venv made from another venv does not see that venv's packages (not even with
+            # --system-site-packages), so point ours at the AMI's PyTorch environment explicitly.
+            ami_site="$("$torch_python" -c 'import sysconfig; print(sysconfig.get_paths()["purelib"])')"
+            our_site="$("$VENV/bin/python" -c 'import sysconfig; print(sysconfig.get_paths()["purelib"])')"
+            echo "$ami_site" > "$our_site/ami-pytorch.pth"
+            echo "Using the AMI's PyTorch from $ami_site"
+        else
+            echo "No CUDA PyTorch found on this machine; pip will install one (several GB)."
+            python3 -m venv "$VENV"
+        fi
+    fi
     # shellcheck disable=SC1091
-    source /opt/pytorch/bin/activate
-fi
-python - <<'EOF'
+    source "$VENV/bin/activate"
+    python -m pip install -q --upgrade pip
+    python -m pip install -q -r requirements.txt
+    python - <<'EOF'
 import torch
 assert torch.cuda.is_available(), "PyTorch cannot see a GPU"
-print(f"PyTorch {torch.__version__} | GPU: {torch.cuda.get_device_name(0)}")
+print(f"PyTorch {torch.__version__} ({torch.__file__}) | GPU: {torch.cuda.get_device_name(0)}")
 EOF
-pip install -q -r requirements.txt
+}
 
-# --- Caches on the instance's local NVMe disk when present (fast, ~600 GB) -----
-if [ -d /opt/dlami/nvme ]; then
-    sudo mkdir -p /opt/dlami/nvme/huggingface
-    sudo chown "$(id -u):$(id -g)" /opt/dlami/nvme/huggingface
-    export HF_HOME=/opt/dlami/nvme/huggingface
+if [ "${1:-}" = "setup" ]; then
+    setup_env
+    echo
+    echo "Environment ready. Next: source $VENV/bin/activate && hf auth login"
+    exit 0
 fi
-echo "HF cache: ${HF_HOME:-default}"
 
-if ! python -c "from huggingface_hub import whoami; whoami()" >/dev/null 2>&1; then
-    echo "NOTE: not logged in to Hugging Face. The Svarah test set (gated) will be skipped."
-    echo "      To include it: accept its terms at https://huggingface.co/datasets/ai4bharat/Svarah, then run 'hf auth login'."
+if [ "${SHUTDOWN:-0}" = "1" ]; then
+    trap 'echo "Stopping the instance in 1 minute (cancel with: sudo shutdown -c)"; sudo shutdown -h +1' EXIT
+fi
+
+mkdir -p logs
+setup_env
+
+# Dataset and model downloads go to the instance's local NVMe disk when there is one.
+# Only the caches move: the Hugging Face login token stays where `hf auth login` put it.
+if [ -d /opt/dlami/nvme ]; then
+    sudo mkdir -p /opt/dlami/nvme/hf
+    sudo chown "$(id -u):$(id -g)" /opt/dlami/nvme/hf
+    export HF_HUB_CACHE=/opt/dlami/nvme/hf/hub
+    export HF_DATASETS_CACHE=/opt/dlami/nvme/hf/datasets
+    mkdir -p "$HF_HUB_CACHE" "$HF_DATASETS_CACHE"
+fi
+echo "Dataset cache: ${HF_DATASETS_CACHE:-default}"
+df -h "${HF_DATASETS_CACHE:-$HOME}" | tail -1
+
+if python -c "from huggingface_hub import whoami; print('Hugging Face user:', whoami()['name'])" 2>/dev/null; then
+    :
+else
+    echo "NOTE: not logged in to Hugging Face. Svarah (gated) will be skipped and nothing can be uploaded."
 fi
 
 # --- Stage 1: LibriSpeech (punctuated targets) ----------------------------------
@@ -54,13 +98,19 @@ else
     echo "Stage 2 already done, skipping."
 fi
 
-# --- Evaluation --------------------------------------------------------------------
+# --- Evaluation (from a clean results folder, so no number from an older run survives) ---
+rm -rf results
 python run_eval.py \
     --models base=openai/whisper-tiny.en \
              previous=dk2325/whisper-tiny-indian-accent \
              stage1=runs/stage1/final \
              final=runs/stage2/final \
     --update_readme 2>&1 | tee -a logs/eval.log
+
+# --- Optional upload (private) -------------------------------------------------------
+if [ -n "${HF_REPO:-}" ]; then
+    python push_to_hub.py --model_dir runs/stage2/final --repo_id "$HF_REPO" --private 2>&1 | tee -a logs/upload.log
+fi
 
 echo
 echo "All done. Results: results/RESULTS.md | model: runs/stage2/final"

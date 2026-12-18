@@ -60,7 +60,7 @@ asr = pipeline(
     "automatic-speech-recognition",
     model=MODEL,
     device=device,
-    torch_dtype=torch.float16 if device == 0 else torch.float32,
+    dtype=torch.float16 if device == 0 else torch.float32,
 )
 print("Model ready.")
 

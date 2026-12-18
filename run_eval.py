@@ -135,13 +135,25 @@ def main() -> None:
     dtype = torch.float16 if device == "cuda" else torch.float32
 
     processor = WhisperProcessor.from_pretrained(args.processor)
-    sources = dict(m.split("=", 1) for m in args.models)
-    models = {}
-    for label, src in sources.items():
+    requested = dict(m.split("=", 1) for m in args.models)
+    models, sources = {}, {}
+    for label, src in requested.items():
         print(f"Loading {label}: {src}")
-        models[label] = WhisperForConditionalGeneration.from_pretrained(src).to(device=device, dtype=dtype).eval()
+        try:
+            models[label] = WhisperForConditionalGeneration.from_pretrained(src).to(device=device, dtype=dtype).eval()
+            sources[label] = src
+        except Exception as err:  # e.g. a Hub repo that is private or gone: evaluate the others
+            print(f"Skipping model {label}: {type(err).__name__}: {err}")
+    if not models:
+        raise SystemExit("No model could be loaded.")
 
+    out = Path(args.out_dir)
+    previous_file = out / "results.json"
     results = {"models": sources, "sets": {}}
+    if previous_file.exists():
+        previous = json.loads(previous_file.read_text())
+        if previous.get("models") == sources:  # same models: keep sets not re-run now
+            results["sets"] = previous.get("sets", {})
     for name in args.sets:
         try:
             results["sets"][name] = evaluate_set(name, models, processor, args, device, dtype)
@@ -150,9 +162,9 @@ def main() -> None:
             results["sets"][name] = {"description": EVAL_SET_DESCRIPTIONS[name], "error": type(err).__name__}
         print(json.dumps(results["sets"][name], indent=2))
 
-    out = Path(args.out_dir)
     out.mkdir(parents=True, exist_ok=True)
-    (out / "results.json").write_text(json.dumps(results, indent=2))
+    results["sets"] = {n: results["sets"][n] for n in EVAL_SETS if n in results["sets"]}  # fixed order
+    previous_file.write_text(json.dumps(results, indent=2))
     table = results_markdown(results)
     (out / "RESULTS.md").write_text("# Results\n\n" + table + "\n", encoding="utf-8")
     print("\n" + table)

@@ -31,6 +31,7 @@ from datasets import concatenate_datasets
 from transformers import (
     Seq2SeqTrainer,
     Seq2SeqTrainingArguments,
+    TrainerCallback,
     WhisperForConditionalGeneration,
     WhisperProcessor,
     set_seed,
@@ -58,6 +59,8 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--replay_fraction", type=float, default=0.2,
                    help="[nptel] LibriSpeech clips to mix in, as a fraction of the NPTEL training set.")
     p.add_argument("--replay_split", default="train.other.500", help="[nptel] LibriSpeech split used for replay.")
+    p.add_argument("--forgetting_eval_samples", type=int, default=500,
+                   help="[nptel] LibriSpeech dev-other clips also evaluated during training, to track forgetting (0 = off).")
     p.add_argument("--lr", type=float)
     p.add_argument("--epochs", type=float)
     p.add_argument("--batch_size", type=int)
@@ -81,6 +84,17 @@ def parse_args() -> argparse.Namespace:
     return args
 
 
+class EvaluateAtLastStep(TrainerCallback):
+    """The Trainer saves at the last step but evaluates only every eval_steps, so the end
+    of training (lowest learning rate) could never be chosen as the best checkpoint.
+    Evaluate there as well; the evaluation runs before that save."""
+
+    def on_step_end(self, args, state, control, **kwargs):
+        if state.global_step >= state.max_steps and state.global_step % args.eval_steps != 0:
+            control.should_evaluate = True
+        return control
+
+
 def build_datasets(args):
     if args.stage == "librispeech":
         train = load_librispeech(args.train_split, punctuated=True)
@@ -99,7 +113,15 @@ def build_datasets(args):
         train = train.shuffle(seed=args.seed).select(range(min(args.max_train_samples, len(train))))
     if args.eval_samples and args.eval_samples < len(val):
         val = val.shuffle(seed=args.seed).select(range(args.eval_samples))
-    return train, val
+
+    # The first set picks the best checkpoint. In stage 2 a LibriSpeech set is tracked
+    # alongside it, so any forgetting of general English shows up in the logs.
+    evals = {args.stage: val}
+    if args.stage == "nptel" and args.forgetting_eval_samples:
+        general = load_librispeech("validation.other", punctuated=True)
+        n = min(args.forgetting_eval_samples, len(general))
+        evals["librispeech"] = general.shuffle(seed=args.seed).select(range(n))
+    return train, evals
 
 
 def main() -> None:
@@ -122,8 +144,10 @@ def main() -> None:
     n_trainable = sum(p.numel() for p in model.parameters() if p.requires_grad)
     print(f"Model: {args.init_model} | trainable parameters: {n_trainable / 1e6:.1f}M")
 
-    train_ds, val_ds = build_datasets(args)
-    print(f"Train clips: {len(train_ds)} | validation clips: {len(val_ds)}")
+    train_ds, eval_sets = build_datasets(args)
+    select_metric = f"eval_{args.stage}_wer"
+    print(f"Train clips: {len(train_ds)} | validation clips: "
+          + ", ".join(f"{name}={len(ds)}" for name, ds in eval_sets.items()))
 
     collator = WhisperCollator(processor=processor, decoder_start_token_id=model.config.decoder_start_token_id)
     tokenizer = processor.tokenizer
@@ -157,7 +181,7 @@ def main() -> None:
         save_steps=args.eval_steps,
         save_total_limit=2,
         load_best_model_at_end=True,
-        metric_for_best_model="wer",
+        metric_for_best_model=select_metric,
         greater_is_better=False,
         predict_with_generate=True,
         generation_max_length=225,
@@ -178,27 +202,31 @@ def main() -> None:
         model=model,
         args=training_args,
         train_dataset=train_ds,
-        eval_dataset=val_ds,
+        eval_dataset=eval_sets,
         data_collator=collator,
         compute_metrics=compute_metrics,
+        callbacks=[EvaluateAtLastStep()],
         # feature extractor only: passing the tokenizer makes the Trainer overwrite the
         # model's bos_token_id; the full processor is saved with the final model below
         processing_class=processor.feature_extractor,
     )
 
+    def wers(metrics: dict) -> dict:
+        return {name: round(metrics[f"eval_{name}_wer"], 4) for name in eval_sets}
+
     last_ckpt = None if args.no_resume else get_last_checkpoint(str(out))
-    start_wer = None
+    wer_before = None
     if last_ckpt:
         print(f"Resuming from {last_ckpt}")
     else:
-        start_wer = trainer.evaluate()["eval_wer"]
-        print(f"Validation WER before training: {start_wer:.4f}")
+        wer_before = wers(trainer.evaluate())
+        print(f"Validation WER before training: {wer_before}")
 
     t0 = time.time()
     trainer.train(resume_from_checkpoint=last_ckpt)
     train_minutes = (time.time() - t0) / 60
 
-    final_wer = trainer.evaluate()["eval_wer"]  # best checkpoint is loaded at this point
+    wer_best = wers(trainer.evaluate())  # the best checkpoint is loaded at this point
     final_dir = out / "final"
     trainer.save_model(str(final_dir))
     processor.save_pretrained(str(final_dir))
@@ -208,18 +236,22 @@ def main() -> None:
         "init_model": args.init_model,
         "args": vars(args),
         "train_clips": len(train_ds),
-        "validation_clips": len(val_ds),
+        "validation_clips": {name: len(ds) for name, ds in eval_sets.items()},
+        "selection_metric": select_metric,
         "trainable_parameters": n_trainable,
         "global_steps": trainer.state.global_step,
         "best_checkpoint": trainer.state.best_model_checkpoint,
-        "validation_wer_before": start_wer,
-        "validation_wer_best": final_wer,
+        "validation_wer_before": wer_before,
+        "validation_wer_best": wer_best,
         "train_minutes": round(train_minutes, 1),
         "gpu": torch.cuda.get_device_name(0) if cuda else None,
     }
     (out / "train_summary.json").write_text(json.dumps(summary, indent=2))
-    before = f"{start_wer:.4f} -> " if start_wer is not None else ""
-    print(f"\nDone. Validation WER {before}{final_wer:.4f}. Model saved to {final_dir}")
+    print(f"\nDone. Validation WER before: {wer_before} | best checkpoint: {wer_best}")
+    print(f"Model saved to {final_dir}")
+    if wer_before and wer_best[args.stage] >= wer_before[args.stage]:
+        print(f"WARNING: no checkpoint beat the starting model on {args.stage} validation "
+              "(try a lower --lr or fewer --epochs).")
 
 
 if __name__ == "__main__":
