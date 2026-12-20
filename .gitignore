@@ -10,6 +10,7 @@ __pycache__/
 runs/
 logs/
 results/predictions/
+results_before_*/
 results/model_card_preview.md
 *.safetensors
 *.bin

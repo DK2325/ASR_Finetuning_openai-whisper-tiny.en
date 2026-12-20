@@ -1,11 +1,11 @@
 """VoiceScribe: FastAPI server for the fine-tuned Whisper model and its web page.
 
-    python server.py                                  # model from runs/stage2/final
+    python server.py                                  # model from runs/indian_blend/final
     python server.py --model <user>/<repo>            # or any Hub id / local folder
     then open http://127.0.0.1:8000
 
 Model choice, in order: --model, the VOICESCRIBE_MODEL environment variable,
-runs/stage2/final if it exists, otherwise the original openai/whisper-tiny.en.
+runs/indian_blend/final if it exists, otherwise the original openai/whisper-tiny.en.
 """
 
 from __future__ import annotations
@@ -31,7 +31,7 @@ hf_logging.set_verbosity_error()
 
 ROOT = Path(__file__).parent
 BASE_MODEL = "openai/whisper-tiny.en"
-LOCAL_FINAL = ROOT / "runs" / "stage2" / "final"
+LOCAL_FINAL = ROOT / "runs" / "indian_blend" / "final"
 SAMPLE_RATE = 16_000
 MAX_UPLOAD_MB = 50
 

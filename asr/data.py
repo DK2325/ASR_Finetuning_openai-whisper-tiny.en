@@ -12,6 +12,7 @@ LibriSpeech-PC  OpenSLR SLR145: the same utterances with punctuation and
                 capitalisation restored (CC BY 4.0). Used for training targets so
                 the model keeps producing readable text instead of the
                 upper-case, unpunctuated LibriSpeech transcripts.
+Common Voice    South Asian English from volunteers; see asr/common_voice.py.
 NPTEL           swastik17/nptel_109106147: Indian-English lectures from one NPTEL
                 course. Its transcripts were produced by Whisper large-v2 (see
                 the dataset card), so they are pseudo-labels, not human
@@ -19,7 +20,9 @@ NPTEL           swastik17/nptel_109106147: Indian-English lectures from one NPTE
                 WER against them measures agreement with large-v2. Split by
                 lecture video, never by clip, so no lecture is in two splits.
 Svarah          ai4bharat/Svarah: Indian-accented English from 117 speakers with
-                human transcripts, test-only. The real accent benchmark here.
+                human transcripts. The real accent benchmark here; never trained on.
+                Split by speaker profile: a third ("dev") is used to choose
+                checkpoints and settings, the rest ("test") only for the final score.
                 Gated: accept its terms on the Hub once, then log in.
 """
 
@@ -44,7 +47,7 @@ LIBRISPEECH_REVISION = "71cacbfb7e2354c4226d01e70d77d5fca3d04ba1"
 NPTEL_REVISION = "9c9bba985b154ea7ab6b11585f0f9eee3a5a7af2"
 SVARAH_REVISION = "ebbf7777fe771490696a3f7b007097606fa8c924"
 
-LIBRISPEECH_PARQUET = "hf://datasets/openslr/librispeech_asr@" + LIBRISPEECH_REVISION + "/all/{split}/*.parquet"
+LIBRISPEECH_PARQUET = "hf://datasets/openslr/librispeech_asr@" + LIBRISPEECH_REVISION + "/all/{split}/{files}"
 LIBRISPEECH_SPLITS = {
     # HF split name      -> LibriSpeech-PC manifest name
     "train.clean.100": "train-clean-100",
@@ -139,8 +142,8 @@ def _librispeech_pc_texts(split: str) -> dict[str, str]:
     return texts
 
 
-def load_librispeech(split: str, punctuated: bool = True) -> Dataset:
-    """Load one LibriSpeech split.
+def load_librispeech(split: str, punctuated: bool = True, files: str = "*.parquet") -> Dataset:
+    """Load one LibriSpeech split, or only the parquet files matching `files`.
 
     punctuated=True  -> LibriSpeech-PC text (titles restored, see restore_titles). Kept
                         only where it has exactly the same words as the official
@@ -154,7 +157,7 @@ def load_librispeech(split: str, punctuated: bool = True) -> Dataset:
     if split not in LIBRISPEECH_SPLITS:
         raise ValueError(f"Unknown LibriSpeech split {split!r}; choose from {list(LIBRISPEECH_SPLITS)}")
 
-    ds = load_dataset("parquet", data_files=LIBRISPEECH_PARQUET.format(split=split), split="train")
+    ds = load_dataset("parquet", data_files=LIBRISPEECH_PARQUET.format(split=split, files=files), split="train")
     ds = ds.cast_column("audio", Audio(sampling_rate=SAMPLING_RATE))
 
     if punctuated:
@@ -226,32 +229,67 @@ def load_nptel(split: str) -> Dataset:
 # --------------------------------------------------------------------------- #
 # Svarah (Indian-accented English, unseen speakers)
 # --------------------------------------------------------------------------- #
-def load_svarah() -> Dataset:
+def svarah_dev_profiles(profiles: list[str], dev_frac: float = 1 / 3, seed: int = 42) -> set[str]:
+    """Speaker profiles that form the dev part: shuffled, taken until they hold >= dev_frac of the clips."""
+    counts: dict[str, int] = {}
+    for p in profiles:
+        counts[p] = counts.get(p, 0) + 1
+    order = sorted(counts)
+    random.Random(seed).shuffle(order)
+    dev, n = set(), 0
+    for p in order:
+        if n >= dev_frac * len(profiles):
+            break
+        dev.add(p)
+        n += counts[p]
+    return dev
+
+
+def load_svarah(part: str, with_profiles: bool = False) -> Dataset | tuple[Dataset, list[str]]:
+    """part: 'dev' or 'test'. with_profiles also returns the speaker profile of every clip.
+
+    Svarah has no speaker ids. Clips are grouped by all speaker metadata together (age group,
+    district, first language, job, ...), so a speaker can never be in both parts.
+    """
     ds = load_dataset(SVARAH_REPO, split="test", revision=SVARAH_REVISION)
     audio_col = next(name for name, feat in ds.features.items() if isinstance(feat, Audio))
     text_col = next(c for c in ("text", "transcript", "transcription", "sentence") if c in ds.column_names)
+    speaker_cols = [c for c in ds.column_names if c not in (audio_col, text_col, "duration")]
+    ds = ds.filter(lambda t: bool(t and t.strip()), input_columns=[text_col])
+    profiles = [" | ".join(map(str, values)) for values in zip(*(ds[c] for c in speaker_cols))]
+    dev = svarah_dev_profiles(profiles)
+    chosen = [i for i, p in enumerate(profiles) if (p in dev) == (part == "dev")]
+    ds = ds.select(chosen)
     ds = ds.select_columns([audio_col, text_col])
     if audio_col != "audio":
         ds = ds.rename_column(audio_col, "audio")
     if text_col != "text":
         ds = ds.rename_column(text_col, "text")
-    ds = ds.filter(lambda t: bool(t and t.strip()), input_columns=["text"])
-    return ds.cast_column("audio", Audio(sampling_rate=SAMPLING_RATE))
+    ds = ds.cast_column("audio", Audio(sampling_rate=SAMPLING_RATE))
+    return (ds, [profiles[i] for i in chosen]) if with_profiles else ds
 
 
 # --------------------------------------------------------------------------- #
 # Evaluation sets by name
 # --------------------------------------------------------------------------- #
+def _common_voice_test() -> Dataset:
+    from asr.common_voice import load_common_voice  # it imports this module
+
+    return load_common_voice("test")
+
+
 EVAL_SETS = {
+    "svarah_test": lambda: load_svarah("test"),
+    "common_voice_test": _common_voice_test,
     "librispeech_test_clean": lambda: load_librispeech("test.clean", punctuated=False),
     "librispeech_test_other": lambda: load_librispeech("test.other", punctuated=False),
-    "svarah": load_svarah,
     "nptel_test": lambda: load_nptel("test"),
 }
 
 EVAL_SET_DESCRIPTIONS = {
+    "svarah_test": "Svarah test part (Indian-accented English, human transcripts, speakers never used in training or model selection)",
+    "common_voice_test": "Common Voice South Asian English test split (read sentences, unseen speakers)",
     "librispeech_test_clean": "LibriSpeech test-clean (read audiobooks, official test split)",
     "librispeech_test_other": "LibriSpeech test-other (harder read audiobooks, official test split)",
-    "svarah": "Svarah (Indian-accented English, 117 speakers never seen in training, human transcripts)",
     "nptel_test": "NPTEL held-out lectures: agreement with Whisper-large-v2 pseudo-labels, not human transcripts",
 }

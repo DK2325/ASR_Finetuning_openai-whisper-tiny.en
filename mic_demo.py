@@ -1,6 +1,6 @@
 """Live microphone demo: the original and the fine-tuned model, side by side.
 
-    python mic_demo.py                                # fine-tuned model from runs/stage2/final
+    python mic_demo.py                                # fine-tuned model from runs/indian_blend/final
     python mic_demo.py --model <user>/<repo>          # or any Hub id / local folder
 """
 
@@ -25,7 +25,7 @@ SAMPLE_RATE = 16_000
 
 def main() -> None:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("--model", default="runs/stage2/final", help="Fine-tuned model (Hub id or local folder)")
+    p.add_argument("--model", default="runs/indian_blend/final", help="Fine-tuned model (Hub id or local folder)")
     p.add_argument("--seconds", type=float, default=5.0, help="Recording length per take")
     p.add_argument("--device_id", type=int, help="Input device index (default: system default)")
     args = p.parse_args()

@@ -7,7 +7,7 @@ Clips longer than 30 s are excluded (Whisper's input window); the count is
 reported per set.
 
 Example
-    python run_eval.py --models base=openai/whisper-tiny.en final=runs/stage2/final --update_readme
+    python run_eval.py --models base=openai/whisper-tiny.en final=runs/indian_blend/final --update_readme
 """
 
 from __future__ import annotations
@@ -29,9 +29,13 @@ README_START = "<!-- RESULTS:START -->"
 README_END = "<!-- RESULTS:END -->"
 
 
+def default_workers() -> int:
+    return 0 if os.name == "nt" else max(0, min(14, (os.cpu_count() or 2) - 2))
+
+
 def parse_args() -> argparse.Namespace:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("--models", nargs="+", default=["base=openai/whisper-tiny.en", "final=runs/stage2/final"],
+    p.add_argument("--models", nargs="+", default=["base=openai/whisper-tiny.en", "final=runs/indian_blend/final"],
                    help="label=model pairs (Hub id or local folder).")
     p.add_argument("--sets", nargs="+", default=list(EVAL_SETS), choices=list(EVAL_SETS))
     p.add_argument("--processor", default="openai/whisper-tiny.en")
@@ -42,7 +46,7 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--update_readme", action="store_true", help="Write the results table into README.md.")
     args = p.parse_args()
     if args.workers is None:
-        args.workers = 0 if os.name == "nt" else max(0, min(14, (os.cpu_count() or 2) - 2))
+        args.workers = default_workers()
     return args
 
 

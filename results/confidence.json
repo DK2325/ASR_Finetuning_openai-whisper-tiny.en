@@ -1,0 +1,67 @@
+{
+  "svarah_test": {
+    "resampled_by": "speaker",
+    "base": 16.79,
+    "final": 15.9,
+    "difference_points": -0.88,
+    "range_95": [
+      -1.71,
+      0.14
+    ],
+    "groups": 76,
+    "groups_better": 51,
+    "groups_worse": 21
+  },
+  "common_voice_test": {
+    "resampled_by": "clip",
+    "base": 22.43,
+    "final": 17.62,
+    "difference_points": -4.81,
+    "range_95": [
+      -5.76,
+      -4.1
+    ],
+    "groups": 3864,
+    "groups_better": 1132,
+    "groups_worse": 375
+  },
+  "librispeech_test_clean": {
+    "resampled_by": "clip",
+    "base": 5.52,
+    "final": 5.26,
+    "difference_points": -0.26,
+    "range_95": [
+      -0.4,
+      -0.13
+    ],
+    "groups": 2611,
+    "groups_better": 265,
+    "groups_worse": 178
+  },
+  "librispeech_test_other": {
+    "resampled_by": "clip",
+    "base": 14.45,
+    "final": 12.93,
+    "difference_points": -1.52,
+    "range_95": [
+      -2.9,
+      -0.58
+    ],
+    "groups": 2932,
+    "groups_better": 592,
+    "groups_worse": 419
+  },
+  "nptel_test": {
+    "resampled_by": "clip",
+    "base": 9.95,
+    "final": 8.86,
+    "difference_points": -1.09,
+    "range_95": [
+      -1.61,
+      -0.66
+    ],
+    "groups": 712,
+    "groups_better": 218,
+    "groups_worse": 118
+  }
+}

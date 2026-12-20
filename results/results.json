@@ -1,0 +1,70 @@
+{
+  "models": {
+    "base": "openai/whisper-tiny.en",
+    "previous": "dk2325/whisper-tiny-indian-accent",
+    "audiobooks": "runs/stage1/final",
+    "final": "runs/indian_blend/final"
+  },
+  "sets": {
+    "svarah_test": {
+      "description": "Svarah test part (Indian-accented English, human transcripts, speakers never used in training or model selection)",
+      "clips": 4403,
+      "hours": 6.27,
+      "excluded_over_30s": 0,
+      "wer": {
+        "base": 0.1679,
+        "previous": 0.1943,
+        "audiobooks": 0.2654,
+        "final": 0.159
+      }
+    },
+    "common_voice_test": {
+      "description": "Common Voice South Asian English test split (read sentences, unseen speakers)",
+      "clips": 3864,
+      "hours": 5.94,
+      "excluded_over_30s": 0,
+      "wer": {
+        "base": 0.2243,
+        "previous": 0.2303,
+        "audiobooks": 0.2719,
+        "final": 0.1762
+      }
+    },
+    "librispeech_test_clean": {
+      "description": "LibriSpeech test-clean (read audiobooks, official test split)",
+      "clips": 2611,
+      "hours": 5.32,
+      "excluded_over_30s": 9,
+      "wer": {
+        "base": 0.0552,
+        "previous": 0.0536,
+        "audiobooks": 0.0384,
+        "final": 0.0526
+      }
+    },
+    "librispeech_test_other": {
+      "description": "LibriSpeech test-other (harder read audiobooks, official test split)",
+      "clips": 2932,
+      "hours": 5.28,
+      "excluded_over_30s": 7,
+      "wer": {
+        "base": 0.1445,
+        "previous": 0.1246,
+        "audiobooks": 0.0991,
+        "final": 0.1293
+      }
+    },
+    "nptel_test": {
+      "description": "NPTEL held-out lectures: agreement with Whisper-large-v2 pseudo-labels, not human transcripts",
+      "clips": 712,
+      "hours": 2.09,
+      "excluded_over_30s": 0,
+      "wer": {
+        "base": 0.0995,
+        "previous": 0.0822,
+        "audiobooks": 0.1326,
+        "final": 0.0886
+      }
+    }
+  }
+}

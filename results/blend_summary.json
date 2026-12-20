@@ -1,0 +1,108 @@
+{
+  "tuned": "runs/pilot_nptel/final",
+  "share_of_tuned": 0.75,
+  "dev_wer": [
+    {
+      "model": "original model",
+      "share": 0.0,
+      "svarah_dev": 0.1698,
+      "librispeech": 0.131
+    },
+    {
+      "model": "runs/indian/final",
+      "share": 0.25,
+      "svarah_dev": 0.178,
+      "librispeech": 0.1266
+    },
+    {
+      "model": "runs/indian/final",
+      "share": 0.5,
+      "svarah_dev": 0.1666,
+      "librispeech": 0.121
+    },
+    {
+      "model": "runs/indian/final",
+      "share": 0.75,
+      "svarah_dev": 0.1667,
+      "librispeech": 0.1203
+    },
+    {
+      "model": "runs/indian/final",
+      "share": 1.0,
+      "svarah_dev": 0.1647,
+      "librispeech": 0.1221
+    },
+    {
+      "model": "runs/pilot_faster/final",
+      "share": 0.25,
+      "svarah_dev": 0.1782,
+      "librispeech": 0.1276
+    },
+    {
+      "model": "runs/pilot_faster/final",
+      "share": 0.5,
+      "svarah_dev": 0.1674,
+      "librispeech": 0.1234
+    },
+    {
+      "model": "runs/pilot_faster/final",
+      "share": 0.75,
+      "svarah_dev": 0.1712,
+      "librispeech": 0.1225
+    },
+    {
+      "model": "runs/pilot_faster/final",
+      "share": 1.0,
+      "svarah_dev": 0.176,
+      "librispeech": 0.124
+    },
+    {
+      "model": "runs/pilot_gentle/final",
+      "share": 0.25,
+      "svarah_dev": 0.1798,
+      "librispeech": 0.1292
+    },
+    {
+      "model": "runs/pilot_gentle/final",
+      "share": 0.5,
+      "svarah_dev": 0.165,
+      "librispeech": 0.1259
+    },
+    {
+      "model": "runs/pilot_gentle/final",
+      "share": 0.75,
+      "svarah_dev": 0.1701,
+      "librispeech": 0.1239
+    },
+    {
+      "model": "runs/pilot_gentle/final",
+      "share": 1.0,
+      "svarah_dev": 0.164,
+      "librispeech": 0.1242
+    },
+    {
+      "model": "runs/pilot_nptel/final",
+      "share": 0.25,
+      "svarah_dev": 0.1707,
+      "librispeech": 0.1285
+    },
+    {
+      "model": "runs/pilot_nptel/final",
+      "share": 0.5,
+      "svarah_dev": 0.1618,
+      "librispeech": 0.1243
+    },
+    {
+      "model": "runs/pilot_nptel/final",
+      "share": 0.75,
+      "svarah_dev": 0.1573,
+      "librispeech": 0.1231
+    },
+    {
+      "model": "runs/pilot_nptel/final",
+      "share": 1.0,
+      "svarah_dev": 0.161,
+      "librispeech": 0.1244
+    }
+  ]
+}

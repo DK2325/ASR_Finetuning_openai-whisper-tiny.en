@@ -5,12 +5,19 @@
 #   source ~/asr-venv/bin/activate && hf auth login
 #   SHUTDOWN=1 HF_REPO=<user>/<model-name> bash scripts/aws_train.sh
 #
-# SHUTDOWN=1  stop the instance when the script ends, also if it fails.
-# HF_REPO     if set, upload the final model to this Hub repo as *private* at the end
-#             (make it public yourself after checking the results).
+# It asks for a Mozilla Data Collective API key (or set MDC_API_KEY); see asr/common_voice.py.
 #
-# Safe to re-run: finished stages are skipped and an interrupted stage resumes from
-# its last checkpoint.
+# Steps: data -> three short pilot runs -> full run with the best pilot's settings -> pick the
+# best of the full run, the pilots and their weight blends with the original model ->
+# evaluation -> upload. It stops after the pilots when none of
+# them beats the original model on Indian accents, so no GPU time is spent on a losing recipe.
+#
+# SHUTDOWN=1  stop the instance when the script ends, also if it fails.
+# HF_REPO     upload the final model to this Hub repo as *private* at the end, but only if it
+#             beats the original model on the Svarah test speakers.
+#
+# Safe to re-run: finished steps are skipped and an interrupted one resumes from its last
+# checkpoint.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 VENV="$HOME/asr-venv"
@@ -59,58 +66,106 @@ if [ "${1:-}" = "setup" ]; then
     exit 0
 fi
 
+STOP_AFTER=30   # minutes to fix a missing key or login before the machine stops
+finish() {
+    echo
+    echo "The machine stops in $STOP_AFTER minutes (cancel with: sudo shutdown -c)"
+    sudo shutdown -c 2>/dev/null || true
+    sudo shutdown -h "+$STOP_AFTER"
+}
 if [ "${SHUTDOWN:-0}" = "1" ]; then
-    trap 'echo "Stopping the instance in 1 minute (cancel with: sudo shutdown -c)"; sudo shutdown -h +1' EXIT
+    trap finish EXIT
+    sudo shutdown -c 2>/dev/null || true
+    sudo shutdown -h +480       # hard limit in case something hangs
 fi
 
 mkdir -p logs
 setup_env
 
-# Dataset and model downloads go to the instance's local NVMe disk when there is one.
+# --- Disk: downloads go to the instance's own NVMe disk when there is one ------------
+# It is wiped whenever the instance stops, so it may need formatting again. Only an unused
+# instance-store disk without any file system is ever formatted.
+FAST=/opt/dlami/nvme
+if ! mountpoint -q "$FAST"; then
+    disk="$(lsblk -dnpo NAME,MODEL | awk '/Instance Storage/ && !found {print $1; found=1}')"
+    if [ -n "$disk" ] && [ -z "$(lsblk -no MOUNTPOINT "$disk" | tr -d '[:space:]')" ]; then
+        sudo blkid "$disk" >/dev/null || sudo mkfs.xfs -q "$disk"
+        sudo mkdir -p "$FAST"
+        sudo mount "$disk" "$FAST" || echo "Could not mount $disk; using the main disk."
+    fi
+fi
 # Only the caches move: the Hugging Face login token stays where `hf auth login` put it.
-if [ -d /opt/dlami/nvme ]; then
-    sudo mkdir -p /opt/dlami/nvme/hf
-    sudo chown "$(id -u):$(id -g)" /opt/dlami/nvme/hf
-    export HF_HUB_CACHE=/opt/dlami/nvme/hf/hub
-    export HF_DATASETS_CACHE=/opt/dlami/nvme/hf/datasets
+if mountpoint -q "$FAST"; then
+    sudo mkdir -p "$FAST/hf"
+    sudo chown "$(id -u):$(id -g)" "$FAST/hf"
+    export HF_HUB_CACHE="$FAST/hf/hub" HF_DATASETS_CACHE="$FAST/hf/datasets"
     mkdir -p "$HF_HUB_CACHE" "$HF_DATASETS_CACHE"
 fi
 echo "Dataset cache: ${HF_DATASETS_CACHE:-default}"
 df -h "${HF_DATASETS_CACHE:-$HOME}" | tail -1
 
-if python -c "from huggingface_hub import whoami; print('Hugging Face user:', whoami()['name'])" 2>/dev/null; then
-    :
-else
-    echo "NOTE: not logged in to Hugging Face. Svarah (gated) will be skipped and nothing can be uploaded."
+# --- Access checks, before anything expensive ------------------------------------------
+python - <<'EOF'
+from huggingface_hub import HfApi, auth_check
+from asr.data import SVARAH_REPO
+try:
+    print("Hugging Face user:", HfApi().whoami()["name"])
+    auth_check(SVARAH_REPO, repo_type="dataset")
+except Exception as err:
+    raise SystemExit(f"Svarah is needed to choose checkpoints, but is not accessible ({type(err).__name__}). Accept its "
+                     f"terms at https://huggingface.co/datasets/{SVARAH_REPO} and run: hf auth login")
+EOF
+CV_DIR="$(python -c 'from asr.common_voice import data_dir; print(data_dir())')"
+if [ ! -f "$CV_DIR/test.jsonl" ] && [ -z "${MDC_API_KEY:-}" ]; then
+    read -rsp "Paste your Mozilla Data Collective API key (it stays hidden), then press Enter: " -t 900 MDC_API_KEY || true
+    echo
+    export MDC_API_KEY
 fi
 
-# --- Stage 1: LibriSpeech (punctuated targets) ----------------------------------
-if [ ! -f runs/stage1/final/model.safetensors ]; then
-    python train.py --stage librispeech --output_dir runs/stage1 2>&1 | tee -a logs/stage1.log
-else
-    echo "Stage 1 already done, skipping."
+# --- Data -----------------------------------------------------------------------------
+python -m asr.common_voice 2>&1 | tee -a logs/data.log
+unset MDC_API_KEY
+STOP_AFTER=5
+
+# --- Pilots: 400 steps each, 25,600 clips --------------------------------------------------
+pilot() {
+    local out="runs/pilot_$1"; shift
+    if [ -f "$out/train_summary.json" ]; then echo "$out already done, skipping."; return; fi
+    python train.py --stage indian --epochs 1 --max_train_samples 25600 --warmup_steps 50 --eval_steps 200 \
+        --output_dir "$out" "$@" 2>&1 | tee -a "logs/$(basename "$out").log"
+}
+pilot gentle --lr 1e-5
+pilot faster --lr 3e-5
+pilot nptel  --lr 1e-5 --with_nptel
+if ! BEST="$(python select_pilot.py runs/pilot_gentle runs/pilot_faster runs/pilot_nptel)"; then
+    echo "Stopping before the full run."
+    exit 1
 fi
 
-# --- Stage 2: NPTEL Indian English + LibriSpeech replay ---------------------------
-if [ ! -f runs/stage2/final/model.safetensors ]; then
-    python train.py --stage nptel --init_model runs/stage1/final --output_dir runs/stage2 2>&1 | tee -a logs/stage2.log
+# --- Full run ---------------------------------------------------------------------------
+if [ ! -f runs/indian/train_summary.json ]; then
+    echo "Full run with: $BEST"
+    # shellcheck disable=SC2086  # BEST holds several options
+    python train.py --stage indian $BEST --output_dir runs/indian 2>&1 | tee -a logs/indian.log
 else
-    echo "Stage 2 already done, skipping."
+    echo "Full run already done, skipping."
+fi
+if [ ! -f runs/indian_blend/blend_summary.json ]; then
+    python blend.py --tuned runs/indian/final --out runs/indian_blend 2>&1 | tee -a logs/blend.log
 fi
 
-# --- Evaluation (from a clean results folder, so no number from an older run survives) ---
-rm -rf results
-python run_eval.py \
-    --models base=openai/whisper-tiny.en \
-             previous=dk2325/whisper-tiny-indian-accent \
-             stage1=runs/stage1/final \
-             final=runs/stage2/final \
-    --update_readme 2>&1 | tee -a logs/eval.log
+# --- Evaluation (clean results folder; earlier results are kept under another name) ---------
+if [ -d results ]; then mv results "results_before_$(date +%Y%m%d_%H%M%S)"; fi
+MODELS=(base=openai/whisper-tiny.en previous=dk2325/whisper-tiny-indian-accent)
+if [ -f runs/stage1/final/model.safetensors ]; then MODELS+=(audiobooks=runs/stage1/final); fi
+python run_eval.py --models "${MODELS[@]}" final=runs/indian_blend/final --update_readme 2>&1 | tee -a logs/eval.log
+python confidence.py 2>&1 | tee -a logs/eval.log
 
-# --- Optional upload (private) -------------------------------------------------------
+# --- Optional upload (private) -------------------------------------------------------------
 if [ -n "${HF_REPO:-}" ]; then
-    python push_to_hub.py --model_dir runs/stage2/final --repo_id "$HF_REPO" --private 2>&1 | tee -a logs/upload.log
+    python push_to_hub.py --model_dir runs/indian_blend/final --repo_id "$HF_REPO" --private --only_if_better 2>&1 | tee -a logs/upload.log
 fi
+STOP_AFTER=15
 
 echo
-echo "All done. Results: results/RESULTS.md | model: runs/stage2/final"
+echo "All done. Results: results/RESULTS.md | model: runs/indian_blend/final"

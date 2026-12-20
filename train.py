@@ -1,4 +1,11 @@
-"""Fine-tune Whisper in two stages.
+"""Fine-tune Whisper.
+
+--stage indian  (the recipe behind the current model)
+    South Asian English from Common Voice (thousands of speakers, human-checked text), plus a
+    little LibriSpeech so general English is not forgotten, starting from the original model.
+    The checkpoint with the lowest WER on the Svarah dev speakers is kept.
+
+The two stages below are the earlier recipe, kept so its results can be reproduced.
 
 Stage 1  --stage librispeech
     General English fine-tuning on LibriSpeech, using LibriSpeech-PC targets
@@ -13,6 +20,7 @@ During training the model is evaluated every --eval_steps on a held-out
 validation set with normalised WER, and the best checkpoint is kept.
 
 Examples
+    python train.py --stage indian --output_dir runs/indian
     python train.py --stage librispeech --output_dir runs/stage1
     python train.py --stage nptel --init_model runs/stage1/final --output_dir runs/stage2
 """
@@ -39,13 +47,18 @@ from transformers import (
 from transformers.trainer_utils import get_last_checkpoint
 
 from asr.collator import WhisperCollator
-from asr.data import load_librispeech, load_nptel
+from asr.common_voice import load_common_voice
+from asr.data import load_librispeech, load_nptel, load_svarah
 from asr.metrics import normalized_wer
 
 STAGE_DEFAULTS = {
+    "indian": dict(lr=1e-5, epochs=3.0, batch_size=32, grad_accum=2, warmup_steps=300, eval_steps=300, eval_samples=0,
+                   replay_fraction=0.15, spec_augment=True),
     # learning rates follow the Whisper fine-tuning guidance for the tiny model
-    "librispeech": dict(lr=3.75e-5, epochs=2.0, batch_size=64, warmup_steps=500, eval_steps=500, eval_samples=1000),
-    "nptel": dict(lr=1e-5, epochs=5.0, batch_size=32, warmup_steps=100, eval_steps=100, eval_samples=0),
+    "librispeech": dict(lr=3.75e-5, epochs=2.0, batch_size=32, grad_accum=2, warmup_steps=500, eval_steps=500, eval_samples=1000,
+                        replay_fraction=0.0, spec_augment=False),
+    "nptel": dict(lr=1e-5, epochs=5.0, batch_size=32, grad_accum=1, warmup_steps=100, eval_steps=100, eval_samples=0,
+                  replay_fraction=0.2, spec_augment=False),
 }
 
 
@@ -56,15 +69,19 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--processor", default="openai/whisper-tiny.en", help="Tokenizer / feature extractor source.")
     p.add_argument("--output_dir", required=True)
     p.add_argument("--train_split", default="train.other.500", help="[librispeech] LibriSpeech training split.")
-    p.add_argument("--replay_fraction", type=float, default=0.2,
-                   help="[nptel] LibriSpeech clips to mix in, as a fraction of the NPTEL training set.")
-    p.add_argument("--replay_split", default="train.other.500", help="[nptel] LibriSpeech split used for replay.")
+    p.add_argument("--replay_fraction", type=float,
+                   help="[indian, nptel] LibriSpeech clips to mix in, as a fraction of the other training clips.")
+    p.add_argument("--max_per_speaker", type=int, default=500, help="[indian] Common Voice clips per speaker (0 = all).")
+    p.add_argument("--with_nptel", action="store_true", help="[indian] Also train on the NPTEL lectures (pseudo-labels).")
+    p.add_argument("--spec_augment", action=argparse.BooleanOptionalAction, default=None,
+                   help="Mask random time and frequency bands of the input during training.")
+    p.add_argument("--replay_split", default="train.other.500", help="[indian, nptel] LibriSpeech split used for replay.")
     p.add_argument("--forgetting_eval_samples", type=int, default=500,
-                   help="[nptel] LibriSpeech dev-other clips also evaluated during training, to track forgetting (0 = off).")
+                   help="[indian, nptel] LibriSpeech dev-other clips also evaluated during training, to track forgetting (0 = off).")
     p.add_argument("--lr", type=float)
     p.add_argument("--epochs", type=float)
     p.add_argument("--batch_size", type=int)
-    p.add_argument("--grad_accum", type=int, default=1)
+    p.add_argument("--grad_accum", type=int)
     p.add_argument("--warmup_steps", type=int)
     p.add_argument("--eval_steps", type=int)
     p.add_argument("--eval_samples", type=int, help="Validation clips used during training (0 = all).")
@@ -99,6 +116,17 @@ def build_datasets(args):
     if args.stage == "librispeech":
         train = load_librispeech(args.train_split, punctuated=True)
         val = load_librispeech("validation.other", punctuated=True)
+    elif args.stage == "indian":
+        train = load_common_voice("train", max_per_speaker=args.max_per_speaker)
+        if args.with_nptel:
+            train = concatenate_datasets([train, load_nptel("train")])
+        if args.replay_fraction > 0:
+            # every tenth file of the split (3.3 of 30 GB) holds more than enough clips
+            replay = load_librispeech(args.replay_split, punctuated=True, files="*0.parquet")
+            n_replay = min(len(replay), int(len(train) * args.replay_fraction))
+            print(f"Mixing in {n_replay} LibriSpeech clips alongside {len(train)} others")
+            train = concatenate_datasets([train, replay.shuffle(seed=args.seed).select(range(n_replay))])
+        val = load_svarah("dev")
     else:
         train = load_nptel("train")
         if args.replay_fraction > 0:
@@ -114,10 +142,10 @@ def build_datasets(args):
     if args.eval_samples and args.eval_samples < len(val):
         val = val.shuffle(seed=args.seed).select(range(args.eval_samples))
 
-    # The first set picks the best checkpoint. In stage 2 a LibriSpeech set is tracked
-    # alongside it, so any forgetting of general English shows up in the logs.
-    evals = {args.stage: val}
-    if args.stage == "nptel" and args.forgetting_eval_samples:
+    # The first set picks the best checkpoint. A LibriSpeech set is tracked alongside it,
+    # so any forgetting of general English shows up in the logs.
+    evals = {"svarah_dev" if args.stage == "indian" else args.stage: val}
+    if args.stage != "librispeech" and args.forgetting_eval_samples:
         general = load_librispeech("validation.other", punctuated=True)
         n = min(args.forgetting_eval_samples, len(general))
         evals["librispeech"] = general.shuffle(seed=args.seed).select(range(n))
@@ -131,7 +159,7 @@ def main() -> None:
     out.mkdir(parents=True, exist_ok=True)
 
     cuda = torch.cuda.is_available()
-    bf16 = cuda and torch.cuda.is_bf16_supported()
+    bf16 = cuda and torch.cuda.is_bf16_supported(including_emulation=False)
     if cuda and torch.cuda.get_device_capability()[0] >= 8:
         torch.backends.cuda.matmul.allow_tf32 = True
         torch.backends.cudnn.allow_tf32 = True
@@ -139,13 +167,16 @@ def main() -> None:
 
     processor = WhisperProcessor.from_pretrained(args.processor)
     model = WhisperForConditionalGeneration.from_pretrained(args.init_model)
+    model.config.apply_spec_augment = args.spec_augment  # only active in training mode
+    model.config.mask_feature_prob = 0.05 if args.spec_augment else 0.0
     if args.freeze_encoder:
         model.freeze_encoder()
     n_trainable = sum(p.numel() for p in model.parameters() if p.requires_grad)
     print(f"Model: {args.init_model} | trainable parameters: {n_trainable / 1e6:.1f}M")
 
     train_ds, eval_sets = build_datasets(args)
-    select_metric = f"eval_{args.stage}_wer"
+    select_set = next(iter(eval_sets))
+    select_metric = f"eval_{select_set}_wer"
     print(f"Train clips: {len(train_ds)} | validation clips: "
           + ", ".join(f"{name}={len(ds)}" for name, ds in eval_sets.items()))
 
@@ -228,6 +259,7 @@ def main() -> None:
 
     wer_best = wers(trainer.evaluate())  # the best checkpoint is loaded at this point
     final_dir = out / "final"
+    model.config.apply_spec_augment, model.config.mask_feature_prob = False, 0.0  # training-only settings
     trainer.save_model(str(final_dir))
     processor.save_pretrained(str(final_dir))
 
@@ -243,14 +275,15 @@ def main() -> None:
         "best_checkpoint": trainer.state.best_model_checkpoint,
         "validation_wer_before": wer_before,
         "validation_wer_best": wer_best,
+        "precision": "bf16" if bf16 else "fp16" if cuda else "fp32",
         "train_minutes": round(train_minutes, 1),
         "gpu": torch.cuda.get_device_name(0) if cuda else None,
     }
     (out / "train_summary.json").write_text(json.dumps(summary, indent=2))
     print(f"\nDone. Validation WER before: {wer_before} | best checkpoint: {wer_best}")
     print(f"Model saved to {final_dir}")
-    if wer_before and wer_best[args.stage] >= wer_before[args.stage]:
-        print(f"WARNING: no checkpoint beat the starting model on {args.stage} validation "
+    if wer_before and wer_best[select_set] >= wer_before[select_set]:
+        print(f"WARNING: no checkpoint beat the starting model on {select_set} "
               "(try a lower --lr or fewer --epochs).")
 
 

@@ -1,0 +1,50 @@
+{
+  "stage": "indian",
+  "init_model": "openai/whisper-tiny.en",
+  "args": {
+    "stage": "indian",
+    "init_model": "openai/whisper-tiny.en",
+    "processor": "openai/whisper-tiny.en",
+    "output_dir": "runs/pilot_nptel",
+    "train_split": "train.other.500",
+    "replay_fraction": 0.15,
+    "max_per_speaker": 500,
+    "with_nptel": true,
+    "spec_augment": true,
+    "replay_split": "train.other.500",
+    "forgetting_eval_samples": 500,
+    "lr": 1e-05,
+    "epochs": 1.0,
+    "batch_size": 32,
+    "grad_accum": 2,
+    "warmup_steps": 50,
+    "eval_steps": 200,
+    "eval_samples": 0,
+    "max_steps": -1,
+    "max_train_samples": 25600,
+    "freeze_encoder": false,
+    "workers": 6,
+    "seed": 42,
+    "no_resume": false
+  },
+  "train_clips": 25600,
+  "validation_clips": {
+    "svarah_dev": 2253,
+    "librispeech": 500
+  },
+  "selection_metric": "eval_svarah_dev_wer",
+  "trainable_parameters": 37184256,
+  "global_steps": 400,
+  "best_checkpoint": "runs/pilot_nptel/checkpoint-200",
+  "validation_wer_before": {
+    "svarah_dev": 0.1698,
+    "librispeech": 0.1215
+  },
+  "validation_wer_best": {
+    "svarah_dev": 0.1612,
+    "librispeech": 0.1161
+  },
+  "precision": "fp16",
+  "train_minutes": 9.3,
+  "gpu": "Tesla T4"
+}

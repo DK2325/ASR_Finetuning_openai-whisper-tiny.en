@@ -1,0 +1,43 @@
+{
+  "stage": "librispeech",
+  "init_model": "openai/whisper-tiny.en",
+  "args": {
+    "stage": "librispeech",
+    "init_model": "openai/whisper-tiny.en",
+    "processor": "openai/whisper-tiny.en",
+    "output_dir": "runs/stage1",
+    "train_split": "train.other.500",
+    "replay_fraction": 0.2,
+    "replay_split": "train.other.500",
+    "forgetting_eval_samples": 500,
+    "lr": 3.75e-05,
+    "epochs": 2.0,
+    "batch_size": 32,
+    "grad_accum": 2,
+    "warmup_steps": 500,
+    "eval_steps": 500,
+    "eval_samples": 1000,
+    "max_steps": -1,
+    "max_train_samples": 0,
+    "freeze_encoder": false,
+    "workers": 14,
+    "seed": 42,
+    "no_resume": false
+  },
+  "train_clips": 132133,
+  "validation_clips": {
+    "librispeech": 1000
+  },
+  "selection_metric": "eval_librispeech_wer",
+  "trainable_parameters": 37184256,
+  "global_steps": 4130,
+  "best_checkpoint": "runs/stage1/checkpoint-4130",
+  "validation_wer_before": {
+    "librispeech": 0.1264
+  },
+  "validation_wer_best": {
+    "librispeech": 0.0937
+  },
+  "train_minutes": 69.5,
+  "gpu": "Tesla T4"
+}

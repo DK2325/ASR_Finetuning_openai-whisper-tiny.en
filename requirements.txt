@@ -11,3 +11,4 @@ huggingface_hub>=0.34,<1.0
 hf_xet
 tensorboard
 tqdm
+requests
